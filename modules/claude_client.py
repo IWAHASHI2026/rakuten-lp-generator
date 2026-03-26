@@ -8,6 +8,67 @@ class ClaudeClient:
         self.client = anthropic.Anthropic(api_key=api_key)
         self.model = "claude-opus-4-6"
 
+    @staticmethod
+    def _extract_json(text: str) -> dict:
+        """レスポンステキストからJSONオブジェクトを抽出してパースする"""
+        original_text = text
+
+        # コードブロックで囲まれている場合は抽出
+        if "```json" in text:
+            text = text.split("```json")[1].split("```")[0].strip()
+        elif "```" in text:
+            text = text.split("```")[1].split("```")[0].strip()
+
+        # JSONオブジェクトの範囲を抽出（最初の { から最後の } まで）
+        first_brace = text.find("{")
+        last_brace = text.rfind("}")
+        if first_brace != -1 and last_brace != -1:
+            text = text[first_brace:last_brace + 1]
+
+        # 試行1: そのままパース
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+
+        # 試行2: 文字列内の生改行をエスケープ
+        fixed = text
+        for _ in range(20):
+            new_fixed = re.sub(
+                r'"((?:[^"\\]|\\.)*?)\n((?:[^"\\]|\\.)*?)"',
+                lambda m: '"' + m.group(1) + '\\n' + m.group(2) + '"',
+                fixed,
+            )
+            if new_fixed == fixed:
+                break
+            fixed = new_fixed
+
+        try:
+            return json.loads(fixed)
+        except json.JSONDecodeError:
+            pass
+
+        # 試行3: 末尾カンマ除去
+        fixed = re.sub(r',\s*([}\]])', r'\1', fixed)
+        try:
+            return json.loads(fixed)
+        except json.JSONDecodeError:
+            pass
+
+        # 試行4: 元テキスト全体から再抽出（コードブロック抽出が失敗した場合）
+        first_brace = original_text.find("{")
+        last_brace = original_text.rfind("}")
+        if first_brace != -1 and last_brace != -1:
+            raw = original_text[first_brace:last_brace + 1]
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                pass
+
+        # すべて失敗 — デバッグ用にレスポンス先頭を含めてエラー
+        preview = original_text[:300]
+        raise ValueError(f"JSONの解析に失敗しました。レスポンス先頭: {preview}")
+
     def generate_proposals(self, product_info: dict) -> list[dict]:
         """商品情報からBEAFの法則に基づくLP構成案3案を生成"""
         photo_info = f"{product_info.get('photo_count', 0)}枚提供あり" if product_info.get('photo_count', 0) > 0 else "なし"
@@ -26,37 +87,10 @@ class ClaudeClient:
 
 ## 出力フォーマット
 以下のJSON形式で出力してください。JSON以外のテキストは含めないでください。
+コードブロック(```)で囲まないでください。純粋なJSONのみを出力してください。
+各文字列値は短くシンプルに保ち、特殊文字や改行を含めないでください。
 
-```json
-{{
-  "proposals": [
-    {{
-      "title": "構成案タイトル",
-      "concept": "全体コンセプトの説明（2-3文）",
-      "benefit": {{
-        "catchcopy": "メインキャッチコピー",
-        "subcopy": "サブコピー",
-        "visual_direction": "メインビジュアルの方針説明"
-      }},
-      "evidence": {{
-        "type": "レビュー/ランキング/データ等の種類",
-        "content": "具体的な構成内容の説明"
-      }},
-      "advantage": {{
-        "approach": "比較表/ストーリー等のアプローチ",
-        "points": ["差別化ポイント1", "差別化ポイント2", "差別化ポイント3"]
-      }},
-      "feature": {{
-        "sections": ["セクション1", "セクション2", "セクション3"]
-      }},
-      "cta": {{
-        "button_text": "CTAボタンテキスト",
-        "urgency": "緊急性の訴求方法"
-      }}
-    }}
-  ]
-}}
-```"""
+{{"proposals": [{{"title": "構成案タイトル", "concept": "全体コンセプトの説明", "benefit": {{"catchcopy": "メインキャッチコピー", "subcopy": "サブコピー", "visual_direction": "メインビジュアルの方針説明"}}, "evidence": {{"type": "レビュー/ランキング/データ等の種類", "content": "具体的な構成内容の説明"}}, "advantage": {{"approach": "比較表/ストーリー等のアプローチ", "points": ["差別化ポイント1", "差別化ポイント2", "差別化ポイント3"]}}, "feature": {{"sections": ["セクション1", "セクション2", "セクション3"]}}, "cta": {{"button_text": "CTAボタンテキスト", "urgency": "緊急性の訴求方法"}}}}]}}"""
 
         system_prompt = """あなたは楽天市場の縦長LP（ランディングページ）構成の専門家です。
 BEAFの法則（Benefit→Evidence→Advantage→Feature）に基づいてLP構成案を作成してください。
@@ -73,7 +107,7 @@ BEAFの法則:
 - セクションごとに背景色を変えた構成
 - 購入ボタン（CTA）は目立つ配置
 
-重要: 出力は有効なJSON形式のみで返してください。説明文やコードブロック(```)は含めず、JSONオブジェクトそのものだけを出力してください。文字列値の中に改行を含めず、1行で書いてください。"""
+重要: 純粋なJSONのみを出力してください。マークダウンのコードブロック(```)で囲まないこと。説明文を付けないこと。"""
 
         response = self.client.messages.create(
             model=self.model,
@@ -83,46 +117,7 @@ BEAFの法則:
         )
 
         response_text = response.content[0].text.strip()
-
-        # コードブロックで囲まれている場合は抽出
-        if "```json" in response_text:
-            response_text = response_text.split("```json")[1].split("```")[0].strip()
-        elif "```" in response_text:
-            response_text = response_text.split("```")[1].split("```")[0].strip()
-
-        # JSONオブジェクトの範囲を正確に抽出（最初の { から最後の } まで）
-        first_brace = response_text.find("{")
-        last_brace = response_text.rfind("}")
-        if first_brace != -1 and last_brace != -1:
-            response_text = response_text[first_brace:last_brace + 1]
-
-        try:
-            result = json.loads(response_text)
-        except json.JSONDecodeError:
-            # 文字列内の改行をエスケープ（"..." 内の生改行を \\n に置換）
-            fixed = re.sub(
-                r'"((?:[^"\\]|\\.)*?)\n((?:[^"\\]|\\.)*?)"',
-                lambda m: '"' + m.group(1) + '\\n' + m.group(2) + '"',
-                response_text,
-            )
-            # 繰り返し適用（複数の改行がある場合）
-            for _ in range(10):
-                try:
-                    result = json.loads(fixed)
-                    break
-                except json.JSONDecodeError:
-                    new_fixed = re.sub(
-                        r'"((?:[^"\\]|\\.)*?)\n((?:[^"\\]|\\.)*?)"',
-                        lambda m: '"' + m.group(1) + '\\n' + m.group(2) + '"',
-                        fixed,
-                    )
-                    if new_fixed == fixed:
-                        # 末尾カンマも除去して最終試行
-                        fixed = re.sub(r',\s*([}\]])', r'\1', fixed)
-                        result = json.loads(fixed)
-                        break
-                    fixed = new_fixed
-
+        result = self._extract_json(response_text)
         return result["proposals"]
 
     def generate_html_drafts(self, proposal: dict, product_info: dict, photo_base64_list: list[str]) -> list[str]:
