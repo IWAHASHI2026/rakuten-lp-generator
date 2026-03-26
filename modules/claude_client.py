@@ -1,4 +1,5 @@
 import json
+import re
 import anthropic
 
 
@@ -95,7 +96,33 @@ BEAFの法則:
         if first_brace != -1 and last_brace != -1:
             response_text = response_text[first_brace:last_brace + 1]
 
-        result = json.loads(response_text)
+        try:
+            result = json.loads(response_text)
+        except json.JSONDecodeError:
+            # 文字列内の改行をエスケープ（"..." 内の生改行を \\n に置換）
+            fixed = re.sub(
+                r'"((?:[^"\\]|\\.)*?)\n((?:[^"\\]|\\.)*?)"',
+                lambda m: '"' + m.group(1) + '\\n' + m.group(2) + '"',
+                response_text,
+            )
+            # 繰り返し適用（複数の改行がある場合）
+            for _ in range(10):
+                try:
+                    result = json.loads(fixed)
+                    break
+                except json.JSONDecodeError:
+                    new_fixed = re.sub(
+                        r'"((?:[^"\\]|\\.)*?)\n((?:[^"\\]|\\.)*?)"',
+                        lambda m: '"' + m.group(1) + '\\n' + m.group(2) + '"',
+                        fixed,
+                    )
+                    if new_fixed == fixed:
+                        # 末尾カンマも除去して最終試行
+                        fixed = re.sub(r',\s*([}\]])', r'\1', fixed)
+                        result = json.loads(fixed)
+                        break
+                    fixed = new_fixed
+
         return result["proposals"]
 
     def generate_html_drafts(self, proposal: dict, product_info: dict, photo_base64_list: list[str]) -> list[str]:
