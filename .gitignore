@@ -1,0 +1,11 @@
+.env
+venv/
+__pycache__/
+*.pyc
+output/drafts/*
+output/images/*
+!output/drafts/.gitkeep
+!output/images/.gitkeep
+.streamlit/secrets.toml
+product_info.json
+*.jpg
